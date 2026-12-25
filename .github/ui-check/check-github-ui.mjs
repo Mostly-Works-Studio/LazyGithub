@@ -91,7 +91,7 @@ const CONTRACT = [
   },
   {
     id: 'sticky-header',
-    description: 'Sticky PR header shown after scrolling (secondary button location)',
+    description: 'Sticky PR header shown after scrolling (secondary button location; only used when it holds a TitleArea)',
     usedBy: 'attachPrActionButtons',
     severity: 'warn',
     selectors: ['[class*="stickyHeader"]', '.pr-toolbar'],
@@ -128,7 +128,15 @@ const CONTRACT = [
     severity: 'fail',
     scope: 'comment',
     pages: ['pr'],
-    selectors: ['[data-hovercard-type="user"]', '.author'],
+    selectors: ['[data-hovercard-type="user"]', '.author', '[data-testid="avatar-link"]'],
+  },
+  {
+    id: 'comment-body',
+    description: 'Rendered comment body; permalinks pasted inside one are skipped (only header timestamps get buttons)',
+    usedBy: 'attachCommentButtons',
+    severity: 'warn',
+    pages: ['pr'],
+    selectors: ['.markdown-body'],
   },
 
   // ── Retry buttons (content.js: injectRetryButtons) ──
@@ -157,20 +165,12 @@ const CONTRACT = [
     selectors: ['button[aria-label="Collapse checks"], button[aria-label="Expand checks"]'],
   },
   {
-    id: 'pr-merge-box-check-row-title',
-    description: 'Title container of a merge-box check row (rows carry no link; matched by displayed name); signed-in only',
-    usedBy: 'injectPrRetryButtons',
-    severity: 'fail',
-    pages: [],
-    selectors: ['[class*="StatusCheckRow-module__title__"]'],
-  },
-  {
     id: 'pr-merge-box-check-row-heading',
-    description: 'Heading inside that row holding "<workflow> / <job> (<event>)"; the icon is appended to it; signed-in only',
+    description: 'Heading of a merge-box check row holding "<workflow> / <job> (<event>)", usually as a link to the job; the icon goes inside it. CSS-module class, was "StatusCheckRow-module__titleHeader__<hash>" before GitHub shortened it to "titleHeader__<hash>"; signed-in only',
     usedBy: 'injectPrRetryButtons',
     severity: 'fail',
     pages: [],
-    selectors: ['[class*="StatusCheckRow-module__titleHeader__"]'],
+    selectors: ['[class*="titleHeader__"]'],
   },
   {
     id: 'pr-merge-box-check-row-description',
@@ -178,7 +178,7 @@ const CONTRACT = [
     usedBy: 'headingText',
     severity: 'warn',
     pages: [],
-    selectors: ['[class*="StatusCheckRow-module__titleDescription__"]'],
+    selectors: ['[class*="titleDescription__"]'],
   },
   {
     id: 'actions-run-links',
