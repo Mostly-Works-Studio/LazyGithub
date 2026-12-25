@@ -377,6 +377,10 @@ const STYLES = `
   .wd-btn.wd-success { animation: wd-pop   0.3s ease; }
   .wd-btn.wd-failure { animation: wd-shake 0.4s ease; }
 
+  /* GitHub hides the PR header's action container (d-none) when it has no native buttons
+     to show; keep it visible whenever it holds ours. */
+  [data-component="PH_Actions"]:has(> [data-wd-build]) { display: flex !important; }
+
   /* Build button (always visible, sits in PR header) */
   .wd-build-btn {
     display: inline-flex;
@@ -788,10 +792,12 @@ function attachPrActionButtons() {
   ];
 
   for (const container of containers) {
-    if (container.dataset.wdBuildBtn) continue;
+    // Check for the buttons themselves, not just the flag: GitHub's React header can
+    // re-render and drop injected children while the container (and its flag) survives.
+    if (container.querySelector(':scope > [data-wd-build]')) continue;
     container.dataset.wdBuildBtn = '1';
     const sibling = [...container.querySelectorAll('button')]
-      .find(b => !b.textContent.toLowerCase().includes('experience'));
+      .find(b => !b.dataset.wdBuild && !b.textContent.toLowerCase().includes('experience'));
     if (buttonGroups.length >= prThreshold) {
       container.prepend(makePrActionsDropdownBtn(pr, visibleActions, sibling));
     } else {
@@ -804,8 +810,12 @@ function attachPrActionButtons() {
     }
   }
 
+  // Only the PR's own sticky header qualifies (it carries a TitleArea). Other sticky bars
+  // share the class name — e.g. the diff viewer's — and must not receive buttons. GitHub's
+  // updated PR header renders no separate sticky copy at all; there the buttons live only
+  // in the header's action container.
   const stickyHeader =
-    [...document.querySelectorAll('[class*="stickyHeader"]')].find(el => el.children.length > 0) ??
+    [...document.querySelectorAll('[class*="stickyHeader"]')].find(el => el.querySelector('[data-component="TitleArea"]')) ??
     document.querySelector('.pr-toolbar');
 
   if (stickyHeader) {
@@ -817,7 +827,7 @@ function attachPrActionButtons() {
       document.querySelector('.State');
     const anchor = titleArea ?? stickyHeader;
 
-    if (!anchor.dataset.wdBuildBtn) {
+    if (!anchor.querySelector('[data-wd-build]')) {
       anchor.dataset.wdBuildBtn = '1';
       if (buttonGroups.length >= prThreshold) {
         const stickyBtn = makeStickyPrActionsDropdownBtn(pr, visibleActions);
@@ -841,6 +851,25 @@ function attachPrActionButtons() {
       }
     }
   }
+}
+
+// Snapshot of the look of one of GitHub's own header buttons, so ours match its size.
+// Taken once (a live computed style goes blank if GitHub later removes that button) and
+// normalised for the updated PR header, whose native buttons are icon-only: their
+// near-zero horizontal padding would leave a text label touching the button edges.
+function nativeButtonStyle(sibling) {
+  const cs   = window.getComputedStyle(sibling);
+  const padX = Math.max(12, parseFloat(cs.paddingLeft) || 0);
+  const px   = v => /^[\d.]+px$/.test(v);
+  return {
+    padding:      `0 ${padX}px`,
+    height:       px(cs.height) ? cs.height : '32px', // 'auto' when the native button is hidden
+    borderRadius: cs.borderRadius || '6px',
+    fontSize:     px(cs.fontSize) ? cs.fontSize : '14px',
+    fontWeight:   cs.fontWeight || '500',
+    lineHeight:   cs.lineHeight || '20px',
+    border:       cs.border || '1px solid transparent',
+  };
 }
 
 function makeStickyPrActionBtn(pr, prAction) {
@@ -931,7 +960,7 @@ function makePrActionBtn(pr, prAction, sibling) {
   btn.dataset.wdBuild = '1';
 
   if (sibling) {
-    const s = window.getComputedStyle(sibling);
+    const s = nativeButtonStyle(sibling);
 
     function applyStyle(bg, color, cursor = 'pointer', opacity = '1') {
       btn.style.cssText = `
@@ -1131,7 +1160,7 @@ function makePrActionsDropdownBtn(pr, visibleActions, sibling, { btnLabel, btnCo
   btn.dataset.wdBuild = '1';
 
   if (sibling) {
-    const s = window.getComputedStyle(sibling);
+    const s = nativeButtonStyle(sibling);
 
     function applyStyle(bg, color, cursor = 'pointer', opacity = '1') {
       btn.style.cssText = `
@@ -1332,16 +1361,22 @@ function attachCommentClickHandler(btn, link, caConfig) {
 }
 
 function attachCommentButtons(link) {
-  if (link.dataset.wdAttached) return;
+  // data-wd-attached: '0' = processed, nothing to show; '1' = buttons attached. For '1'
+  // also check the button is still there: GitHub's React timeline can re-render a comment
+  // header and drop injected nodes while the link element (and its flag) survives.
+  if (link.dataset.wdAttached === '0') return;
+  if (link.dataset.wdAttached && link.nextElementSibling?.classList.contains('wd-btn')) return;
   if (isRepoExcluded()) return;
-
-  link.dataset.wdAttached = '1';
+  // Only comment permalinks (the timestamp in a comment header) get buttons — not links
+  // to some comment that people paste into a comment body.
+  if (link.closest('.markdown-body')) { link.dataset.wdAttached = '0'; return; }
 
   const author = getCommentAuthor(link);
   const caConfigs = (CONFIG.actions ?? [])
     .filter(ca => ca.trigger === 'comment')
     .filter(ca => isActionAuthorAllowed(ca, author));
 
+  link.dataset.wdAttached = caConfigs.length ? '1' : '0';
   if (caConfigs.length === 0) return;
 
   const caThreshold  = CONFIG.commentDropdownThreshold ?? 4;
@@ -1492,10 +1527,24 @@ function getCommentAuthor(link) {
   if (!commentId) return null;
   const commentEl = document.getElementById(`issuecomment-${commentId}`);
   if (!commentEl) return null;
+
+  // Prefer the login from the profile link itself. Its text is unreliable in the React
+  // timeline: the first user link is the avatar (no text at all) and the name link may read
+  // "Display Name (login)".
+  for (const el of commentEl.querySelectorAll('[data-hovercard-type="user"]')) {
+    const login =
+      el.getAttribute('data-hovercard-url')?.match(/^\/users\/([^/?#]+)\/hovercard/)?.[1] ??
+      el.getAttribute('href')?.match(/^(?:https:\/\/github\.com)?\/([^/?#]+)\/?$/)?.[1];
+    if (login) return login;
+  }
+
+  // Bots / apps have no user hovercard: fall back to the author link's text.
   const authorEl =
-    commentEl.querySelector('[data-hovercard-type="user"]') ??
-    commentEl.querySelector('.author');
-  return authorEl?.textContent?.trim() ?? null;
+    commentEl.querySelector('.author') ??
+    commentEl.querySelector('[data-testid="avatar-link"]');
+  const text = authorEl?.textContent?.trim();
+  if (!text) return null;
+  return text.match(/\(([^()\s]+)\)$/)?.[1] ?? text;
 }
 
 function isActionAuthorAllowed(caConfig, author) {
@@ -1814,20 +1863,24 @@ function placeRetryBtn(retryId, makeBtn, insert) {
 // PR conversation page (merge box / timeline): one icon per failed GitHub Actions check.
 //
 // Two ways to find a check in the DOM:
-//  • Links carrying a check-run id (timeline events, older merge box layouts) — matched by id.
-//  • Rows of the current React merge box, which show "<workflow> / <job> (<event>)" as plain
-//    text and tuck the details link into a "…" menu — matched by that displayed name.
+//  • Links carrying a check-run id (merge box rows whose name links to the job, timeline
+//    events) — matched by id.
+//  • Merge box rows that show "<workflow> / <job> (<event>)" as plain text with no such link
+//    — matched by that displayed name.
 function injectPrRetryButtons(pr) {
   if (/\/pull\/\d+\/checks/.test(location.pathname)) return; // GitHub has its own Re-run there
 
   const section   = document.querySelector('section[aria-label="Checks"]');
-  const rowTitles = [...document.querySelectorAll('[class*="StatusCheckRow-module__title__"]')];
+  // Row headings of the merge box check list. GitHub's CSS-module class names lost their
+  // "StatusCheckRow-module__" prefix (now plain "titleHeader__<hash>"); this substring
+  // matches both generations.
+  const rowHeadings = [...document.querySelectorAll('[class*="titleHeader__"]')];
   const anchorCandidates = [...document.querySelectorAll('a[href*="check_run_id="], a[href*="/runs/"]')]
     .filter(a => !a.closest('.wd-action-menu, #wd-info-box'))
     .map(a => ({ a, jobId: checkRunIdFromHref(a.getAttribute('href') ?? '') }))
     .filter(c => c.jobId);
 
-  const units = [...rowTitles, ...anchorCandidates.map(c => c.a), ...(section ? [section] : [])];
+  const units = [...rowHeadings, ...anchorCandidates.map(c => c.a), ...(section ? [section] : [])];
   const key   = `pr:${pr.repo}#${pr.prNumber}`;
   if (!retryNeedsWork(key, units)) return;
 
@@ -1856,13 +1909,14 @@ function injectPrRetryButtons(pr) {
       const check = failedById.get(jobId);
       if (!check) { removeRetryBtn(`job-${jobId}`); continue; }
       if (lastAnchorFor.get(jobId) !== a) continue;
-      placeRetryBtn(`job-${jobId}`, () => btnFor(check, jobId), btn => a.after(btn));
+      // Inside a merge box row heading the icon uses the compact variant so the row keeps its height.
+      const inRow = rowHeadings.some(h => h.contains(a));
+      placeRetryBtn(`job-${jobId}`, () => { const b = btnFor(check, jobId); if (inRow) b.classList.add('wd-retry-inline'); return b; }, btn => a.after(btn));
     }
 
-    // 2. Merge box rows without links: match the displayed name, append the icon to the heading.
-    for (const title of rowTitles) {
-      stampAnchor(title);
-      const heading = title.querySelector('[class*="StatusCheckRow-module__titleHeader__"]') ?? title;
+    // 2. Merge box rows without a usable link: match the displayed name, append the icon to the heading.
+    for (const heading of rowHeadings) {
+      stampAnchor(heading);
       if (anchorCandidates.some(c => heading.contains(c.a))) continue; // already handled via its link
       const check    = matchCheckByDisplayName(checks, headingText(heading));
       const existing = heading.querySelector('.wd-retry-btn');
@@ -1880,7 +1934,7 @@ function injectPrRetryButtons(pr) {
 function headingText(heading) {
   const clone = heading.cloneNode(true);
   clone.querySelectorAll('.wd-retry-btn').forEach(el => el.remove());
-  clone.querySelectorAll('[class*="StatusCheckRow-module__titleDescription__"]').forEach(el => el.remove());
+  clone.querySelectorAll('[class*="titleDescription__"]').forEach(el => el.remove());
   return clone.textContent.replace(/\s+/g, ' ').trim();
 }
 
